@@ -140,3 +140,12 @@ def test_unmatchable_query_returns_nothing():
     # instead of degrading into an empty (match-everything) query.
     assert search("通义千问") == []
     assert search("nonexistent-model") == []
+
+
+def test_repeated_search_preserves_original_name_boundaries():
+    # Both names squash to the same spelling. Only one has a unit break at
+    # the query, and a later search can use a different catalog order.
+    catalog = ["PaddleOCR", "Paddle-OCR"]
+    assert search("ocr", catalog) == ["Paddle-OCR", "PaddleOCR"]
+    assert search("paddleocr", catalog[::-1]) == catalog[::-1]
+    assert search("paddleocr", catalog) == catalog

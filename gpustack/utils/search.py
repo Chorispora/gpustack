@@ -22,7 +22,8 @@ releases and sizes match each other -- worse than not matching at all.
 """
 
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Sequence, Set, Tuple, TypeVar
+from functools import lru_cache
+from typing import Callable, FrozenSet, List, Optional, Sequence, Set, Tuple, TypeVar
 
 T = TypeVar("T")
 
@@ -68,24 +69,26 @@ def _squash(text: str) -> str:
     return "".join(ch for ch in text.casefold() if ch.isalnum())
 
 
-def _normalize(text: str) -> Tuple[str, Set[int]]:
-    """Squash `text` and locate its unit boundaries.
+@lru_cache(maxsize=512)
+def _normalize(text: str) -> Tuple[str, FrozenSet[int]]:
+    """Reuse the same catalog name across searches, not the query or its results.
 
-    Returns the squashed text and the offsets into it at which a unit starts.
-    A unit ends at a separator or at a letter/digit transition.
+    Keep the original spelling as the key: separators affect unit boundaries
+    even when two names squash to the same text.
     """
     squashed: List[str] = []
-    starts: Set[int] = set()
+    boundaries: Set[int] = set()
     previous: Optional[str] = None  # None also means "a separator preceded this"
     for ch in text.casefold():
         if not ch.isalnum():
             previous = None
             continue
         if previous is None or ch.isdigit() != previous.isdigit():
-            starts.add(len(squashed))
+            boundaries.add(len(squashed))
         squashed.append(ch)
         previous = ch
-    return "".join(squashed), starts
+    boundaries.add(len(squashed))
+    return "".join(squashed), frozenset(boundaries)
 
 
 @dataclass(frozen=True)
@@ -100,14 +103,12 @@ class _SearchQuery:
 
         Higher is better. Scores are only comparable within one query.
         """
-        squashed, starts = _normalize(text)
-        # A unit ends where the next one starts, or at the end of the text.
-        ends = starts | {len(squashed)}
+        squashed, boundaries = _normalize(text)
 
         total = 0
         placements = []
         for token in self.tokens:
-            match = self._best_token_match(token, squashed, starts, ends)
+            match = self._best_token_match(token, squashed, boundaries)
             if match is None:
                 return None
             score, position = match
@@ -135,17 +136,17 @@ class _SearchQuery:
 
     @staticmethod
     def _best_token_match(
-        token: str, squashed: str, starts: Set[int], ends: Set[int]
+        token: str, squashed: str, boundaries: FrozenSet[int]
     ) -> Optional[Tuple[int, int]]:
         """The best-aligned occurrence of `token` as (score, position)."""
         best = None
         position = squashed.find(token)
         while position != -1:
             end = position + len(token)
-            if position in starts:
-                score = _ALIGNED if end in ends else _START_ALIGNED
+            if position in boundaries:
+                score = _ALIGNED if end in boundaries else _START_ALIGNED
             else:
-                score = _END_ALIGNED if end in ends else _UNALIGNED
+                score = _END_ALIGNED if end in boundaries else _UNALIGNED
 
             if best is None or score > best[0]:
                 best = (score, position)
